@@ -153,24 +153,36 @@ Add-Type -ReferencedAssemblies System.IO.Compression -Path (Join-Path $dir 'Padb
 $verFile = Join-Path $dir 'version.txt'
 $script:myVer = $(if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '' })
 $noCheckFile = Join-Path $dir 'no-update-check'
+# 要不要重跑安裝（防火牆／排程有改）：比 install.ps1 裡的「# install-rev: N」；舊版沒有這行就比整個檔案（只改註解不再跳管理員確認）
+function Get-InstallRev([string]$p) {
+    if (-not (Test-Path $p)) { return '' }
+    $m = Select-String -LiteralPath $p -Pattern '^# install-rev: (\S+)' -List
+    if ($m) { return 'rev:' + $m.Matches[0].Groups[1].Value }
+    return 'hash:' + (Get-FileHash $p).Hash
+}
 function Apply-Update([string]$src, [string]$ver) {
     $inst = Join-Path $dir 'install.ps1'
-    $old = $(if (Test-Path $inst) { (Get-FileHash $inst).Hash } else { '' })
+    $old = Get-InstallRev $inst
     Get-ChildItem -LiteralPath $src -File | Where-Object { $_.Extension -in '.ps1', '.cs', '.cmd', '.txt' } | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $dir -Force; Unblock-File -LiteralPath (Join-Path $dir $_.Name) -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction SilentlyContinue
     "$(Get-Date -Format s) updated $($script:myVer) -> $ver" | Out-File -Append -Encoding utf8 $log
-    if ($old -ne (Get-FileHash $inst).Hash) {
-        # 這版改了防火牆／排程：跑一次安裝（會跳管理員確認；它會停掉我、再用排程把新版叫起來）
-        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$inst`" -Dir `"$dir`" -User `"$env:USERDOMAIN\$env:USERNAME`""
-        $tray.ShowBalloonTip(8000, 'Padbridge 已更新到 ' + $ver, '這一版要再跑一次安裝：請在跳出的視窗按「是」。', 'Info')
+    $headless = [Environment]::OSVersion.Version.Build -ge 17763
+    if ($old -ne (Get-InstallRev $inst)) {
+        # 這版改了防火牆／排程：跑一次安裝（會跳管理員確認，進度在小視窗裡；它會停掉我、再用排程把新版叫起來）。
+        # 不開主控台：conhost --headless（Windows Terminal 不會把它開成黑視窗，見 install.ps1）
+        $ia = "-NoProfile -ExecutionPolicy Bypass -File `"$inst`" -Dir `"$dir`" -User `"$env:USERDOMAIN\$env:USERNAME`" -Update `"$ver`""
+        if ($headless) { Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "--headless powershell.exe $ia" }
+        else { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-WindowStyle Hidden $ia" }
+        $tray.ShowBalloonTip(8000, 'Padbridge 正在更新到 ' + $ver, '這一版要更新防火牆／自動啟動設定：Windows 問要不要允許時，請按「是」。', 'Info')
         return
     }
-    # 只換程式檔：開一個小幫手等我結束後把新版叫起來
+    # 只換程式檔：開一個小幫手等我結束後把新版叫起來；新版啟動時看到 just-updated 會跳「已更新」
+    [IO.File]::WriteAllText((Join-Path $dir 'just-updated'), $ver)
     $rs = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $dir 'PadbridgeRestart.ps1')`" -WaitPid $PID -Dir `"$dir`""
     # conhost --headless：Windows 11 的 Windows Terminal 不會把它開成黑視窗（見 install.ps1）
-    if ([Environment]::OSVersion.Version.Build -ge 17763) { Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "--headless powershell.exe $rs" }
+    if ($headless) { Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "--headless powershell.exe $rs" }
     else { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-WindowStyle Hidden $rs" }
     $script:running = $false
 }
@@ -211,6 +223,12 @@ $script:lastPkt = $null
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = $icoOn
 $tray.Visible = $true
+# 剛自動更新完（只換程式檔那條路）：說一聲已經是新版
+$justUpdated = Join-Path $dir 'just-updated'
+if (Test-Path $justUpdated) {
+    Remove-Item -LiteralPath $justUpdated -Force -ErrorAction SilentlyContinue
+    $tray.ShowBalloonTip(5000, "Padbridge 已更新到 $($script:myVer)", '新版已經在跑了。', 'Info')
+}
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miState = $menu.Items.Add('Padbridge')
 $miState.Enabled = $false
