@@ -138,7 +138,9 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (text == null || !text.startsWith("padbridge://pair")) { hint.setText("這不是 Padbridge 的配對 QR"); return; }
         done = true;
         closeCamera();
-        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(text)).setClass(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(text)).setClass(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_SCAN_NONCE, MainActivity.SCAN_NONCE)   // 自家掃描：內網位址免確認
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
         finish();
     }
 }

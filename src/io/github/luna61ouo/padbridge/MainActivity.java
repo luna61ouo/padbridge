@@ -601,8 +601,30 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); handlePairLink(i); }
 
-    /** 掃到電腦上的 Padbridge 圖示的配對 QR（padbridge://pair#…）：加進電腦清單、切過去、找一次確認連得到。 */
-    private void handlePairLink(Intent i) {
+    // 自家掃描頁（ScanActivity）帶這個值過來：每次啟動隨機產生、只在記憶體，別的 App 拿不到也猜不到。
+    // MainActivity 是對外開放的，光靠「有沒有某個 extra」分辨不出是不是自己人送的。
+    static final String EXTRA_SCAN_NONCE = "io.github.luna61ouo.padbridge.SCAN_NONCE";
+    static final String SCAN_NONCE = Long.toHexString(new java.security.SecureRandom().nextLong());
+
+    /** 家用／公司內網、熱點、Tailscale 的位址：10/8、172.16/12、192.168/16、100.64/10。 */
+    static boolean isLanIp(String ip) {
+        String[] p = ip.split("\\.");
+        if (p.length != 4) return false;
+        int[] o = new int[4];
+        try { for (int k = 0; k < 4; k++) { o[k] = Integer.parseInt(p[k]); if (o[k] < 0 || o[k] > 255) return false; } }
+        catch (NumberFormatException e) { return false; }
+        return o[0] == 10 || (o[0] == 172 && o[1] >= 16 && o[1] <= 31) || (o[0] == 192 && o[1] == 168)
+                || (o[0] == 100 && o[1] >= 64 && o[1] <= 127);
+    }
+
+    private void handlePairLink(Intent i) { handlePairLink(i, null, null); }
+
+    /**
+     * 配對 QR（padbridge://pair#…）。只有「自家掃描頁＋內網位址」直接加入並切過去；
+     * 其他來源（網頁連結、別的 App、剪貼簿）或非內網位址，一律先把名稱、位址、會覆蓋哪台講清楚，按「加入」才動。
+     * 不這樣的話，任何網頁或 App 送一個連結，就能把之後的滑鼠和打字導到它指定的電腦。
+     */
+    private void handlePairLink(Intent i, String title, Runnable onAccepted) {
         if (i == null || i.getData() == null || !"padbridge".equals(i.getData().getScheme())) return;
         String frag = i.getData().getEncodedFragment();
         if (frag == null) return;
@@ -611,14 +633,37 @@ public class MainActivity extends Activity {
             int e = kv.indexOf('=');
             if (e > 0) try { q.put(kv.substring(0, e), java.net.URLDecoder.decode(kv.substring(e + 1), "UTF-8")); } catch (Exception ignored) {}
         }
-        String pc = q.get("pc"), ip = q.get("ip"), t = q.get("t");
+        final boolean fromOwnScan = SCAN_NONCE.equals(i.getStringExtra(EXTRA_SCAN_NONCE));
+        setIntent(new Intent());   // 轉向／回前景時別再處理一次
+        final String pc = q.get("pc"), ip = q.get("ip"), t = q.get("t");
         if (pc == null || ip == null || t == null || !pc.matches("[0-9a-f]{4,32}") || !ip.matches("[0-9.]{7,15}") || !t.matches("[0-9a-f]{16,64}")) {
             new AlertDialog.Builder(this).setMessage("這個 QR 看不懂，請在電腦上的 Padbridge 圖示重新顯示一次。").setPositiveButton("好", null).show();
             return;
         }
-        int port = 47801; try { port = Integer.parseInt(q.get("port")); } catch (Exception ignored) {}
-        final PcList.Pc p = hub.pcs().addFromQr(pc, ip, port, t, q.get("n"));
-        setIntent(new Intent());   // 轉向／回前景時別再處理一次
+        int pt = 47801; try { pt = Integer.parseInt(q.get("port")); } catch (Exception ignored) {}
+        final int port = pt;
+        String n = q.get("n") == null ? "" : q.get("n").replaceAll("[\\r\\n]", " ").trim();
+        if (n.length() > 40) n = n.substring(0, 40);
+        final String name = n;
+        final boolean lan = isLanIp(ip);
+        if (fromOwnScan && lan) { addPairedPc(pc, ip, port, t, name); return; }
+
+        PcList.Pc existing = hub.pcs().byId(pc);
+        StringBuilder msg = new StringBuilder();
+        msg.append("名稱：").append(name.isEmpty() ? "（沒有名稱）" : name).append("\n位址：").append(ip).append(":").append(port).append("\n\n");
+        if (existing != null) msg.append("⚠ 這會把「").append(existing.label()).append("」原本的連線設定換成上面這個位址。\n\n");
+        if (!lan) msg.append("⚠ 這個位址不在家裡、公司或熱點的內網範圍，正常的配對不會這樣。不認得就按「不要」。\n\n");
+        msg.append("加入後，滑鼠和打的字會送到這個位址。只有在你剛剛自己在電腦上叫出配對 QR 時才加入。");
+        new AlertDialog.Builder(this)
+                .setTitle(title != null ? title : (existing != null ? "要更新這台電腦的配對嗎？" : "要加入這台電腦嗎？"))
+                .setMessage(msg.toString())
+                .setPositiveButton("加入", (d, w) -> { addPairedPc(pc, ip, port, t, name); if (onAccepted != null) onAccepted.run(); })
+                .setNegativeButton("不要", null).show();
+    }
+
+    /** 確認過（或自家掃描）的配對：加進清單、切過去、找一次確認連得到。 */
+    private void addPairedPc(String pc, String ip, int port, String t, String name) {
+        final PcList.Pc p = hub.pcs().addFromQr(pc, ip, port, t, name);
         hub.selectPc(p.id);
         refresh(hub.statusText());
         final AlertDialog d = new AlertDialog.Builder(this).setTitle("加電腦").setMessage("正在連「" + p.label() + "」…").setPositiveButton("好", null).show();
@@ -642,13 +687,9 @@ public class MainActivity extends Activity {
             final String t = cs == null ? "" : cs.toString().trim();
             if (!t.startsWith("padbridge://pair#") || t.equals(lastClipAsked)) return;
             lastClipAsked = t;
-            new AlertDialog.Builder(this).setTitle("剪貼簿裡有電腦的配對 QR")
-                    .setMessage("要把這台電腦加進來嗎？")
-                    .setPositiveButton("加入", (d, w) -> {
-                        handlePairLink(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(t)));
-                        try { cm.clearPrimaryClip(); } catch (Exception ignored) {}   // 配對碼別一直留在剪貼簿
-                    })
-                    .setNegativeButton("不要", null).show();
+            // 剪貼簿可能是任何 App 放的：走同一個詳細確認框（名稱、位址、會覆蓋哪台）
+            handlePairLink(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(t)), "剪貼簿裡有電腦的配對 QR",
+                    () -> { try { cm.clearPrimaryClip(); } catch (Exception ignored) {} });   // 配對碼別一直留在剪貼簿
         } catch (Exception ignored) {}
     }
 

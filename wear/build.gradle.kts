@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.luna61ouo.padbridge"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1-wear"
+        versionCode = 2
+        versionName = "0.2-wear"
     }
     sourceSets["main"].java.srcDirs("src/main/java", "../shared")
     signingConfigs {

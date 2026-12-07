@@ -202,8 +202,12 @@ public final class PcList {
             targets.add(InetAddress.getByName("255.255.255.255"));
             InetAddress sub = subnetBroadcast(); if (sub != null) targets.add(sub);
             for (Pc p : snap) if (!p.ip.isEmpty()) try { targets.add(InetAddress.getByName(p.ip)); } catch (Exception ignored) {}
+            int sent = 0, got = 0, matched = 0; StringBuilder from = new StringBuilder(); String sendErr = null;
             for (int round = 0; round < 2; round++)
-                for (InetAddress t : targets) try { s.send(new DatagramPacket(q, q.length, t, 47801)); } catch (Exception ignored) {}
+                for (InetAddress t : targets) try { s.send(new DatagramPacket(q, q.length, t, 47801)); sent++; } catch (Exception ex) { if (sendErr == null) sendErr = ex.toString(); }
+            // 一包都送不出去（手機休眠＋App 在背景時，Android 省電會擋掉 App 的網路，錯誤是 EPERM）：
+            // 這時不知道電腦在不在，別把清單全部改成「連不到」，維持上一次的狀態
+            if (sent == 0) { Log.i(TAG, "discover 送不出去（" + sendErr + "），維持原狀態"); return; }
             long end = System.currentTimeMillis() + 800;
             byte[] buf = new byte[512];
             while (System.currentTimeMillis() < end) {
@@ -212,12 +216,14 @@ public final class PcList {
                 String[] f = new String(r.getData(), 0, r.getLength(), StandardCharsets.UTF_8).split("\\|", -1);
                 if (f.length < 6 || !"LMH".equals(f[0])) continue;
                 String ip = r.getAddress().getHostAddress();
+                got++; from.append(ip).append(' ');
                 synchronized (this) {
                     // f[5]＝電腦對它認得的每支手機各算一個證明（逗號分隔；一台電腦可以有多支手機）；我這把對得上其中一個才算
                     java.util.Set<String> proofs = new java.util.HashSet<>(java.util.Arrays.asList(f[5].split(",")));
                     Pc p = null;
                     for (Pc q2 : pcs) if (proofs.contains(hmac(q2.token, nonce + "|" + f[1]))) p = q2;
-                    if (p == null) continue;
+                    if (p == null) { Log.i(TAG, "discover " + ip + " 回了但暗號對不上（pcId " + f[1] + "，" + proofs.size() + " 個證明）"); continue; }
+                    matched++;
                     if (!p.id.equals(f[1])) {   // 手動輸入／網頁安裝時手機先給的暫時 id：換成電腦自己的 pcId
                         boolean wasSel = p.id.equals(prefs.getString("pcSel", ""));
                         Pc dup = byId(f[1]); if (dup != null && dup != p) pcs.remove(dup);
@@ -236,6 +242,7 @@ public final class PcList {
                     found.add(p.id);
                 }
             }
+            Log.i(TAG, "discover 送 " + sent + " 包" + (sendErr != null ? "（部分失敗：" + sendErr + "）" : "") + "、收到 " + got + " 個回答，認得 " + matched + " 台");
         } catch (Exception e) { Log.w(TAG, "discover " + e); }
         synchronized (this) {
             for (Pc p : pcs) p.online = found.contains(p.id);

@@ -8,7 +8,7 @@
 
     <application
         android:label="Padbridge"
-        android:icon="@android:drawable/ic_menu_mylocation"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/PadTheme">
         <uses-library android:name="com.google.android.wearable" android:required="false" />
         <!-- 要搭配手機上的 Padbridge 才能用（設定、選電腦都在手機上） -->

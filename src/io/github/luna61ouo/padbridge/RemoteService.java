@@ -48,6 +48,8 @@ public class RemoteService extends AccessibilityService {
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile DatagramSocket sock;
     private final Map<String, Long> lastCtr = new HashMap<>();
+    // 上次收過的流水號也存進 prefs（ctr_<id>）：被控端重開後，重開前錄下的封包仍然無效
+    private final Map<String, Long> savedCtr = new HashMap<>();
     private String lastId;
 
     // 游標
@@ -169,9 +171,13 @@ public class RemoteService extends AccessibilityService {
             long ctr;
             try { ctr = Long.parseLong(body.split("\\|")[1]); } catch (Exception e) { return null; }
             Long last = lastCtr.get(k);
+            if (last == null) { last = sp.getLong("ctr_" + k, 0L); lastCtr.put(k, last); savedCtr.put(k, last); }
             long nowUs = System.currentTimeMillis() * 1000;
-            if ((last != null && ctr <= last) || Math.abs(ctr - nowUs) > 600_000_000L) { Log.w(TAG, "replay/clock"); return null; }
+            if (ctr <= last || Math.abs(ctr - nowUs) > 600_000_000L) { Log.w(TAG, "replay/clock"); return null; }
             lastCtr.put(k, ctr);
+            // 流水號前進超過 2 秒才寫：重開後最多只有這 2 秒內的封包可被重送
+            Long saved = savedCtr.get(k);
+            if (saved == null || ctr - saved > 2_000_000L) { sp.edit().putLong("ctr_" + k, ctr).apply(); savedCtr.put(k, ctr); }
             lastId = k;
             return k;
         }

@@ -28,11 +28,15 @@ if (Test-Path $legacy) { Move-Item -Force $legacy (Join-Path $dir 'phone-first.t
 $script:phones = [ordered]@{}
 function New-PhoneObj($id, $tok) {
     $nf = Join-Path $dir "phone-$id.name"
+    # 上次收過的流水號存在檔案裡：接收程式重開後，重開前錄下的封包仍然無效（防重播不因重開歸零）
+    $saved = [int64]0
+    $cf = Join-Path $dir "phone-$id.ctr"
+    if (Test-Path $cf) { [void][int64]::TryParse((Get-Content $cf -Raw).Trim(), [ref]$saved) }
     [pscustomobject]@{
         id = $id; token = $tok
         hmac = New-Object System.Security.Cryptography.HMACSHA256 (, [Text.Encoding]::UTF8.GetBytes($tok))
         name = $(if (Test-Path $nf) { (Get-Content $nf -Raw -Encoding UTF8).Trim() } else { '' })
-        lastCtr = [int64]0; lastPkt = $null; mode = ''; ip = $null
+        lastCtr = $saved; savedCtr = $saved; lastPkt = $null; mode = ''; ip = $null
         keyEnc = $null
     }
 }
@@ -78,6 +82,10 @@ function Test-Packet([string]$text) {
         $nowUs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000
         if ($ctr -le $ph.lastCtr -or [math]::Abs($ctr - $nowUs) -gt 600000000) { return $null }
         $ph.lastCtr = $ctr
+        # 流水號前進超過 2 秒才寫檔：重開後最多只有這 2 秒內的封包可被重送
+        if ($ctr - $ph.savedCtr -gt 2000000) {
+            try { [IO.File]::WriteAllText((Join-Path $dir "phone-$($ph.id).ctr"), "$ctr"); $ph.savedCtr = $ctr } catch {}
+        }
         $script:lastPhoneId = $ph.id
         return $ph
     }
